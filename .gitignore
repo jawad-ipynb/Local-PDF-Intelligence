@@ -1,8 +1,21 @@
-@"
+
 .venv/
+venv/
 __pycache__/
-*.py[cod]
+*.pyc
+
 .env
+
 .pytest_cache/
-.streamlit/secrets.toml
-"@ | Set-Content .gitignore
+.mypy_cache/
+
+data/documents/*
+data/indexes/*
+
+*.pdf
+*.db
+*.sqlite
+*.faiss
+
+.DS_Store
+Thumbs.db

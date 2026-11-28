@@ -1,502 +1,343 @@
 
-import hashlib
 import streamlit as st
 
-from chunking import chunk_pages
 from pdf_utils import extract_pdf
-from qa import answer_question, extract_document_profile
-from retriever import Retriever
+from chunking import chunk_pages
+from retriever import HybridRetriever
+from qa import generate_answer
 
-
-# --------------------------------------------------
-# PAGE CONFIGURATION
-# --------------------------------------------------
-
-st.set_page_config(
-    page_title="Nexus AI",
-    page_icon="✦",
-    layout="wide",
-    initial_sidebar_state="expanded"
+from config import (
+    CHUNK_SIZE,
+    CHUNK_OVERLAP,
+    FINAL_TOP_K,
+    RERANKER_ENABLED
 )
 
 
-# --------------------------------------------------
+st.set_page_config(
+    page_title="VeriRAG",
+    page_icon="📚",
+    layout="wide"
+)
+
+
+st.title("VeriRAG")
+st.caption(
+    "Local document intelligence powered by Ollama"
+)
+
+
+# ==============================
 # SESSION STATE
-# --------------------------------------------------
+# ==============================
 
-defaults = {
-    "messages": [],
-    "index_key": None,
-    "pages": [],
-    "chunks": [],
-    "retriever": None,
-    "profile": None,
-    "document_name": None,
-    "document_ready": False,
-}
+if "chunks" not in st.session_state:
+    st.session_state.chunks = []
 
-for key, value in defaults.items():
-    if key not in st.session_state:
-        st.session_state[key] = value
+if "retriever" not in st.session_state:
+    st.session_state.retriever = None
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+if "document_names" not in st.session_state:
+    st.session_state.document_names = []
 
 
-# --------------------------------------------------
-# CUSTOM CSS
-# --------------------------------------------------
-
-st.markdown("""
-<style>
-
-/* Main application */
-
-.stApp {
-    background: #171717;
-    color: #eeeeee;
-}
-
-header[data-testid="stHeader"] {
-    background: transparent;
-}
-
-.block-container {
-    max-width: 1100px;
-    padding-top: 2rem;
-    padding-bottom: 7rem;
-}
-
-/* Sidebar */
-
-section[data-testid="stSidebar"] {
-    background: #101010;
-    border-right: 1px solid #292929;
-}
-
-section[data-testid="stSidebar"] > div {
-    padding-top: 1.5rem;
-}
-
-section[data-testid="stSidebar"] * {
-    color: #e5e5e5;
-}
-
-.sidebar-brand {
-    font-size: 23px;
-    font-weight: 700;
-    padding: 8px 5px 25px 5px;
-    letter-spacing: -0.7px;
-}
-
-.sidebar-caption {
-    color: #929292 !important;
-    font-size: 12px;
-    font-weight: 600;
-    margin-top: 25px;
-    margin-bottom: 10px;
-    text-transform: uppercase;
-}
-
-/* Buttons */
-
-.stButton > button {
-    background: #252525;
-    color: #eeeeee;
-    border: 1px solid #383838;
-    border-radius: 10px;
-    min-height: 42px;
-    transition: 0.2s;
-}
-
-.stButton > button:hover {
-    background: #343434;
-    border-color: #555555;
-    color: white;
-}
-
-/* Upload area */
-
-[data-testid="stFileUploader"] {
-    background: #222222;
-    border: 1px dashed #555555;
-    border-radius: 16px;
-    padding: 15px;
-}
-
-[data-testid="stFileUploader"] section {
-    background: transparent;
-}
-
-/* Chat messages */
-
-[data-testid="stChatMessage"] {
-    background: #202020;
-    border: 1px solid #303030;
-    border-radius: 16px;
-    padding: 16px;
-    margin-bottom: 15px;
-}
-
-/* Chat input */
-
-[data-testid="stChatInput"] {
-    background: #252525;
-    border: 1px solid #444444;
-    border-radius: 18px;
-}
-
-[data-testid="stChatInput"] textarea {
-    color: white;
-}
-
-/* Welcome screen */
-
-.welcome-icon {
-    font-size: 42px;
-    color: #eeeeee;
-    text-align: center;
-    margin-bottom: 15px;
-}
-
-.welcome-title {
-    font-size: 36px;
-    font-weight: 650;
-    text-align: center;
-    letter-spacing: -1.3px;
-    color: #f5f5f5;
-    margin-bottom: 12px;
-}
-
-.welcome-subtitle {
-    font-size: 16px;
-    color: #999999;
-    text-align: center;
-    margin-bottom: 35px;
-}
-
-/* Document badge */
-
-.document-badge {
-    background: #252525;
-    border: 1px solid #3b3b3b;
-    padding: 12px 16px;
-    border-radius: 12px;
-    color: #d8d8d8;
-    margin-bottom: 20px;
-}
-
-/* Miscellaneous */
-
-div[data-testid="stMetric"] {
-    background: #222222;
-    padding: 12px;
-    border-radius: 12px;
-}
-
-hr {
-    border-color: #303030;
-}
-
-</style>
-""", unsafe_allow_html=True)
-
-
-# --------------------------------------------------
+# ==============================
 # SIDEBAR
-# --------------------------------------------------
+# ==============================
 
 with st.sidebar:
 
-    st.markdown(
-        '<div class="sidebar-brand">✦ Nexus AI</div>',
-        unsafe_allow_html=True
+    st.header("Documents")
+
+    uploaded_files = st.file_uploader(
+        "Upload PDF documents",
+        type=["pdf"],
+        accept_multiple_files=True
     )
 
-    if st.button("＋  New Chat", use_container_width=True):
-
-        st.session_state.messages = []
-        st.rerun()
-
-    st.markdown(
-        '<div class="sidebar-caption">Workspace</div>',
-        unsafe_allow_html=True
+    process_button = st.button(
+        "Process documents",
+        type="primary",
+        use_container_width=True
     )
-
-    if st.session_state.document_ready:
-        st.success("Document ready")
-        st.caption(st.session_state.document_name)
-    else:
-        st.caption("No document uploaded")
-
-    st.markdown(
-        '<div class="sidebar-caption">Settings</div>',
-        unsafe_allow_html=True
-    )
-
-    with st.expander("AI configuration"):
-
-        chunk_size = st.slider(
-            "Chunk size",
-            100,
-            500,
-            250,
-            50
-        )
-
-        overlap = st.slider(
-            "Chunk overlap",
-            0,
-            100,
-            40,
-            10
-        )
-
-        top_k = st.slider(
-            "Retrieved passages",
-            2,
-            10,
-            5
-        )
-
-        model = st.text_input(
-            "Ollama model",
-            value="llama3.2:3b"
-        )
 
     st.divider()
 
-    st.caption("NEXUS AI")
-    st.caption("Private document intelligence")
+    st.subheader("Settings")
 
-
-# --------------------------------------------------
-# DOCUMENT UPLOAD
-# --------------------------------------------------
-
-st.markdown(
-    '<div class="welcome-icon">✦</div>',
-    unsafe_allow_html=True
-)
-
-uploaded = st.file_uploader(
-    "Upload your PDF document",
-    type=["pdf"],
-    help="Upload a PDF to start asking questions.",
-    label_visibility="collapsed"
-)
-
-
-# --------------------------------------------------
-# PROCESS PDF
-# --------------------------------------------------
-
-if uploaded:
-
-    file_bytes = uploaded.getvalue()
-
-    digest = hashlib.sha256(file_bytes).hexdigest()
-
-    index_key = (
-        digest,
-        chunk_size,
-        overlap
+    show_sources = st.checkbox(
+        "Show retrieved sources",
+        value=True
     )
 
-    if st.session_state.index_key != index_key:
-
-        try:
-
-            with st.spinner("Reading and understanding your document..."):
-
-                pages = extract_pdf(file_bytes)
-
-                chunks = chunk_pages(
-                    pages,
-                    chunk_size=chunk_size,
-                    overlap=overlap
-                )
-
-                if not chunks:
-                    st.error(
-                        "No selectable text was found. "
-                        "This PDF may contain scanned pages."
-                    )
-                    st.stop()
-
-                retriever = Retriever(chunks)
-
-                st.session_state.pages = pages
-                st.session_state.chunks = chunks
-                st.session_state.retriever = retriever
-                st.session_state.index_key = index_key
-                st.session_state.profile = None
-                st.session_state.document_name = uploaded.name
-                st.session_state.document_ready = True
-                st.session_state.messages = []
-
-            st.rerun()
-
-        except Exception as exc:
-
-            st.error(f"PDF processing failed: {exc}")
-            st.stop()
-
-
-# --------------------------------------------------
-# LANDING PAGE
-# --------------------------------------------------
-
-if not st.session_state.document_ready:
-
-    st.markdown(
-        '<div class="welcome-title">'
-        'What would you like to know?'
-        '</div>',
-        unsafe_allow_html=True
+    st.caption(
+        f"Chunk size: {CHUNK_SIZE} words"
     )
 
-    st.markdown(
-        '<div class="welcome-subtitle">'
-        'Upload a document and let AI help you understand it.'
-        '</div>',
-        unsafe_allow_html=True
+    st.caption(
+        f"Chunk overlap: {CHUNK_OVERLAP} words"
     )
 
-    st.markdown(
-        """
-        <div class="document-badge">
-            🔒 &nbsp; Your documents are processed locally using Ollama.
-            Your PDF content is not sent to a cloud AI service.
-        </div>
-        """,
-        unsafe_allow_html=True
+    st.caption(
+        f"Final retrieval: {FINAL_TOP_K} passages"
     )
 
-    st.markdown("### Get started")
-
-    st.write("Upload a PDF using the upload area above.")
-
-    st.markdown("")
-
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.markdown("**📄 Understand**")
-        st.caption("Summarize and explain document content.")
-
-    with col2:
-        st.markdown("**🔎 Find information**")
-        st.caption("Find names, dates, facts and important details.")
-
-    with col3:
-        st.markdown("**💬 Ask questions**")
-        st.caption("Have a conversation with your document.")
-
-
-# --------------------------------------------------
-# CHAT PAGE
-# --------------------------------------------------
-
-else:
-
-    st.markdown(
-        f"""
-        <div class="document-badge">
-            📄 &nbsp; <strong>{st.session_state.document_name}</strong>
-            &nbsp; · &nbsp; {len(st.session_state.pages)} pages
-            &nbsp; · &nbsp; {len(st.session_state.chunks)} passages
-        </div>
-        """,
-        unsafe_allow_html=True
+    st.caption(
+        f"Reranking enabled: {RERANKER_ENABLED}"
     )
 
-    if not st.session_state.messages:
+    if st.button(
+        "Clear conversation",
+        use_container_width=True
+    ):
 
-        st.markdown(
-            '<div class="welcome-title">'
-            'Your document is ready.'
-            '</div>',
-            unsafe_allow_html=True
+        st.session_state.messages = []
+
+        st.rerun()
+
+
+# ==============================
+# PROCESS DOCUMENTS
+# ==============================
+
+if process_button:
+
+    if not uploaded_files:
+
+        st.warning(
+            "Please upload at least one PDF."
         )
 
-        st.markdown(
-            '<div class="welcome-subtitle">'
-            'Ask anything about the information in your PDF.'
-            '</div>',
-            unsafe_allow_html=True
-        )
+    else:
 
-    # Display previous messages.
+        all_chunks = []
+        document_names = []
 
-    for message in st.session_state.messages:
+        progress = st.progress(0)
 
-        with st.chat_message(message["role"]):
-
-            st.markdown(message["content"])
-
-            if message["role"] == "assistant":
-
-                if message.get("supported"):
-                    st.caption(
-                        "✓ Answer generated using document evidence."
-                    )
-
-                for source in message.get("sources", []):
-
-                    with st.expander(
-                        f"📖 Source: Page {source['page']}"
-                    ):
-
-                        st.write(source["text"])
-
-    # Chat input.
-
-    question = st.chat_input(
-        "Ask anything about your document..."
-    )
-
-    if question:
-
-        st.session_state.messages.append({
-            "role": "user",
-            "content": question
-        })
-
-        with st.spinner("Thinking and searching your document..."):
+        for file_index, uploaded_file in enumerate(
+            uploaded_files
+        ):
 
             try:
 
-                if st.session_state.profile is None:
+                file_bytes = uploaded_file.getvalue()
 
-                    st.session_state.profile = extract_document_profile(
-                        st.session_state.pages,
-                        model=model
+                pages = extract_pdf(
+                    file_bytes
+                )
+
+                chunks = chunk_pages(
+                    pages
+                )
+
+                for chunk in chunks:
+
+                    chunk["document"] = (
+                        uploaded_file.name
                     )
 
-                hits = st.session_state.retriever.search(
-                    question,
-                    k=top_k
+                    chunk["chunk_id"] = (
+                        len(all_chunks)
+                    )
+
+                    all_chunks.append(
+                        chunk
+                    )
+
+                document_names.append(
+                    uploaded_file.name
                 )
 
-                response = answer_question(
-                    question=question,
-                    hits=hits,
-                    profile=st.session_state.profile,
-                    model=model
+                st.success(
+                    f"Processed: {uploaded_file.name}"
                 )
-
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": response["answer"],
-                    "sources": response["sources"],
-                    "supported": response["supported"]
-                })
 
             except Exception as exc:
 
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": f"Sorry, something went wrong: {exc}",
-                    "sources": [],
-                    "supported": False
-                })
+                st.error(
+                    f"Could not process "
+                    f"{uploaded_file.name}: {exc}"
+                )
 
-        st.rerun()
+            progress.progress(
+                (file_index + 1)
+                / len(uploaded_files)
+            )
+
+        if all_chunks:
+
+            with st.spinner(
+                "Building semantic index..."
+            ):
+
+                retriever = HybridRetriever(
+                    all_chunks
+                )
+
+            st.session_state.chunks = (
+                all_chunks
+            )
+
+            st.session_state.retriever = (
+                retriever
+            )
+
+            st.session_state.document_names = (
+                document_names
+            )
+
+            st.session_state.messages = []
+
+            st.success(
+                f"Indexed {len(all_chunks)} chunks "
+                f"from {len(document_names)} documents."
+            )
+
+
+# ==============================
+# DOCUMENT STATUS
+# ==============================
+
+if st.session_state.document_names:
+
+    st.info(
+        "Loaded documents: "
+        + ", ".join(
+            st.session_state.document_names
+        )
+    )
+
+
+# ==============================
+# DISPLAY CHAT HISTORY
+# ==============================
+
+for message in st.session_state.messages:
+
+    with st.chat_message(
+        message["role"]
+    ):
+
+        st.markdown(
+            message["content"]
+        )
+
+
+# ==============================
+# CHAT INPUT
+# ==============================
+
+query = st.chat_input(
+    "Ask a question about your documents..."
+)
+
+
+if query:
+
+    if st.session_state.retriever is None:
+
+        st.warning(
+            "Upload and process documents first."
+        )
+
+    else:
+
+        st.session_state.messages.append({
+            "role": "user",
+            "content": query
+        })
+
+        with st.chat_message("user"):
+
+            st.markdown(query)
+
+        with st.chat_message("assistant"):
+
+            with st.spinner(
+                "Searching documents..."
+            ):
+
+                passages = (
+                    st.session_state.retriever
+                    .retrieve(
+                        query,
+                        top_k=FINAL_TOP_K
+                    )
+                )
+
+                if RERANKER_ENABLED:
+
+                    try:
+
+                        from reranker import (
+                            PassageReranker
+                        )
+
+                        reranker = (
+                            PassageReranker()
+                        )
+
+                        passages = (
+                            reranker.rerank(
+                                query,
+                                passages,
+                                top_k=FINAL_TOP_K
+                            )
+                        )
+
+                    except Exception as exc:
+
+                        st.warning(
+                            "Reranking failed. "
+                            "Using hybrid retrieval results."
+                        )
+
+                result = generate_answer(
+                    query,
+                    passages
+                )
+
+                answer = result["answer"]
+
+                st.markdown(answer)
+
+                if show_sources and passages:
+
+                    with st.expander(
+                        "View retrieved sources"
+                    ):
+
+                        for index, passage in enumerate(
+                            passages,
+                            start=1
+                        ):
+
+                            document = passage.get(
+                                "document",
+                                "Unknown document"
+                            )
+
+                            page = passage.get(
+                                "page",
+                                "Unknown"
+                            )
+
+                            st.markdown(
+                                f"**Source {index}: "
+                                f"{document}, page {page}**"
+                            )
+
+                            st.write(
+                                passage["text"]
+                            )
+
+                            st.divider()
+
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": answer
+        })
